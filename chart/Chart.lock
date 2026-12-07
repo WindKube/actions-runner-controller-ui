@@ -1,0 +1,12 @@
+dependencies:
+- name: victoria-metrics-single
+  repository: https://victoriametrics.github.io/helm-charts
+  version: 0.52.0
+- name: alloy
+  repository: https://grafana.github.io/helm-charts
+  version: 1.16.0
+- name: kube-state-metrics
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 9.0.1
+digest: sha256:6452456c39963dc41f66f92cd4e2805cb1c385810088df5b2c8dc9b3c8acb8c5
+generated: "2026-11-27T15:13:32.89824935+01:00"
