@@ -98,11 +98,22 @@ func (q Queries) Requested(resource, set string) string {
 		q.Schema.NamespaceMatcher(), resource), set))
 }
 
+// jobsOf restricts a per-series expression over the listener's job counters
+// or histograms to one set. ARC labels those with the job, not the scale set,
+// so they are matched to the set through a gauge scraped from the same
+// listener. The fleet scope takes them all.
+func (q Queries) jobsOf(expr, set string) string {
+	if set == "" {
+		return expr
+	}
+	return fmt.Sprintf(`%s * on (instance) group_left () group by (instance) (gha_max_runners{%s})`, expr, q.listener(set))
+}
+
 // perStep is a counter's increase per step. increase over [step] is empty when
 // the step is shorter than two scrapes, so the rate is taken over rateWindow
 // and scaled back to the step.
-func perStep(selector string, step time.Duration) string {
-	return fmt.Sprintf(`sum(rate(%s[%s])) * %s`, selector, rateWindow(step), strconv.FormatInt(int64(step.Seconds()), 10))
+func (q Queries) perStep(selector, set string, step time.Duration) string {
+	return fmt.Sprintf(`sum(%s) * %s`, q.jobsOf(fmt.Sprintf(`rate(%s[%s])`, selector, rateWindow(step)), set), strconv.FormatInt(int64(step.Seconds()), 10))
 }
 
 // Completed counts jobs finished per step; ok selects job_result="succeeded"
@@ -112,24 +123,24 @@ func (q Queries) Completed(set string, ok bool, step time.Duration) string {
 	if ok {
 		op = "="
 	}
-	return perStep(fmt.Sprintf(`gha_completed_jobs_total{%s,job_result%s"succeeded"}`, q.listener(set), op), step)
+	return q.perStep(fmt.Sprintf(`gha_completed_jobs_total{job_result%s"succeeded"}`, op), set, step)
 }
 
 func (q Queries) Started(set string, step time.Duration) string {
-	return perStep(fmt.Sprintf(`gha_started_jobs_total{%s}`, q.listener(set)), step)
+	return q.perStep(`gha_started_jobs_total`, set, step)
 }
 
 func (q Queries) AllCompleted(set string, step time.Duration) string {
-	return perStep(fmt.Sprintf(`gha_completed_jobs_total{%s}`, q.listener(set)), step)
+	return q.perStep(`gha_completed_jobs_total`, set, step)
 }
 
 // RepoSeconds and RepoJobs rank repositories by runner time over a window.
 func (q Queries) RepoSeconds(window time.Duration) string {
-	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_sum{%s}[%s]))`, q.listener(""), promDuration(window))
+	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_sum[%s]))`, promDuration(window))
 }
 
 func (q Queries) RepoJobs(window time.Duration) string {
-	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_count{%s}[%s]))`, q.listener(""), promDuration(window))
+	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_count[%s]))`, promDuration(window))
 }
 
 // PodCPU and PodMem are the live per-pod usage for the runner tables.
@@ -163,10 +174,13 @@ func (q Queries) FailedRunnersIncrease(window time.Duration) string {
 	return fmt.Sprintf(`sum by (name) (delta(gha_controller_failed_ephemeral_runners[%s]))`, promDuration(window))
 }
 
-// StartupP95 is each set's 95th percentile job startup latency in seconds.
+// StartupP95 is each set's 95th percentile job startup latency in seconds. The
+// histogram carries no scale set label; it is copied from the listener's
+// gha_max_runners on the same scrape target.
 func (q Queries) StartupP95(window time.Duration) string {
-	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %s) (rate(gha_job_startup_duration_seconds_bucket{%s}[%s])))`,
-		q.Schema.ScaleSetLabel, q.listener(""), promDuration(window))
+	l := q.Schema.ScaleSetLabel
+	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %[1]s) (rate(gha_job_startup_duration_seconds_bucket[%[2]s]) * on (instance) group_left (%[1]s) group by (instance, %[1]s) (gha_max_runners{%[3]s})))`,
+		l, promDuration(window), q.listener(""))
 }
 
 // Queue is jobs assigned to a set but not yet running, per set.

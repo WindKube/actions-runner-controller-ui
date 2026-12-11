@@ -236,7 +236,7 @@ authority; this table is it in prose.
 | `ARC_UI_PROMETHEUS_HEADERS` | — | extra headers, `k=v,k2=v2` (e.g. `X-Scope-OrgID=tenant`) |
 | `ARC_UI_PROMETHEUS_CA_FILE` / `_INSECURE_SKIP_VERIFY` | — | TLS trust |
 | `ARC_UI_PROMETHEUS_TIMEOUT` | `10s` | per-query timeout |
-| `ARC_UI_PROMETHEUS_SCALE_SET_LABEL` | `name` | the label holding the scale set name on `gha_*` listener series; the listener exports it as `name` |
+| `ARC_UI_PROMETHEUS_SCALE_SET_LABEL` | `name` | the label holding the scale set name on the listener's `gha_*` gauges; the listener exports it as `name`. Job counters and histograms carry no scale set label and are matched to a set through the gauges of the same scrape target |
 | `ARC_UI_PROMETHEUS_KSM_SCALE_SET_LABEL` | `label_actions_github_com_scale_set_name` | the same label on `kube_pod_labels` (needs the kube-state-metrics label allowlist) |
 | `ARC_UI_PROMETHEUS_PROBE_INTERVAL` | `1m` | how often the expected series are re-checked for the health strip |
 | `ARC_UI_REFRESH_INTERVAL` | `15s` | live readings refresh and query cache lifetime |
