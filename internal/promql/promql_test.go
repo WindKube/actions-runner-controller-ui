@@ -101,7 +101,7 @@ func TestSetScopeJoinsKubeStateMetricsAndFleetScopeDoesNot(t *testing.T) {
 	assert.Contains(t, testQueries.Completed("", true, time.Minute), `job_result="succeeded"`)
 	assert.Contains(t, testQueries.Completed("", false, time.Minute), `job_result!="succeeded"`)
 	assert.Equal(t, `sum by (name) (delta(gha_controller_failed_ephemeral_runners[900s]))`, testQueries.FailedRunnersIncrease(15*time.Minute))
-	assert.Equal(t, `histogram_quantile(0.95, sum by (le, name) (rate(gha_job_startup_duration_seconds_bucket[1800s]) * on (instance) group_left (name) group by (instance, name) (gha_max_runners{name!=""})))`, testQueries.StartupP95(30*time.Minute))
+	assert.Equal(t, `histogram_quantile(0.95, sum by (le, name) (rate(gha_job_startup_duration_seconds_bucket[1800s]) * on (instance, pod) group_left (name) group by (instance, pod, name) (last_over_time(gha_max_runners{name!=""}[1800s]))))`, testQueries.StartupP95(30*time.Minute))
 }
 
 // ARC labels gha_*_jobs_total and gha_job_*_duration_seconds with the job, not
@@ -114,7 +114,7 @@ func TestJobSeriesAreScopedThroughTheListenerTarget(t *testing.T) {
 		testQueries.AllCompleted("linux-x64", time.Minute),
 		testQueries.Completed("linux-x64", true, time.Minute),
 	} {
-		assert.Contains(t, q, `on (instance) group_left () group by (instance) (gha_max_runners{name="linux-x64"})`)
+		assert.Contains(t, q, `on (instance, pod) group_left () group by (instance, pod, name) (last_over_time(gha_max_runners{name="linux-x64"}[120s]))`)
 		assert.NotContains(t, q, `_jobs_total{name`)
 	}
 	assert.Equal(t, `sum(rate(gha_started_jobs_total[120s])) * 60`, testQueries.Started("", time.Minute))

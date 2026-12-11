@@ -98,22 +98,29 @@ func (q Queries) Requested(resource, set string) string {
 		q.Schema.NamespaceMatcher(), resource), set))
 }
 
-// jobsOf restricts a per-series expression over the listener's job counters
-// or histograms to one set. ARC labels those with the job, not the scale set,
-// so they are matched to the set through a gauge scraped from the same
-// listener. The fleet scope takes them all.
-func (q Queries) jobsOf(expr, set string) string {
+// listenerTargets maps each listener scrape target seen over window to its set.
+// ARC labels job counters and histograms with the job, not the scale set, so
+// they are matched to a set through this gauge from the same target; pod
+// keeps a reused pod IP apart.
+func (q Queries) listenerTargets(set, window string) string {
+	return fmt.Sprintf(`group by (instance, pod, %s) (last_over_time(gha_max_runners{%s}[%s]))`, q.Schema.ScaleSetLabel, q.listener(set), window)
+}
+
+// jobsOf restricts a per-series expression over the listener's job counters or
+// histograms to one set; the fleet scope takes them all.
+func (q Queries) jobsOf(expr, set, window string) string {
 	if set == "" {
 		return expr
 	}
-	return fmt.Sprintf(`%s * on (instance) group_left () group by (instance) (gha_max_runners{%s})`, expr, q.listener(set))
+	return fmt.Sprintf(`%s * on (instance, pod) group_left () %s`, expr, q.listenerTargets(set, window))
 }
 
 // perStep is a counter's increase per step. increase over [step] is empty when
 // the step is shorter than two scrapes, so the rate is taken over rateWindow
 // and scaled back to the step.
 func (q Queries) perStep(selector, set string, step time.Duration) string {
-	return fmt.Sprintf(`sum(%s) * %s`, q.jobsOf(fmt.Sprintf(`rate(%s[%s])`, selector, rateWindow(step)), set), strconv.FormatInt(int64(step.Seconds()), 10))
+	w := rateWindow(step)
+	return fmt.Sprintf(`sum(%s) * %s`, q.jobsOf(fmt.Sprintf(`rate(%s[%s])`, selector, w), set, w), strconv.FormatInt(int64(step.Seconds()), 10))
 }
 
 // Completed counts jobs finished per step; ok selects job_result="succeeded"
@@ -175,12 +182,11 @@ func (q Queries) FailedRunnersIncrease(window time.Duration) string {
 }
 
 // StartupP95 is each set's 95th percentile job startup latency in seconds. The
-// histogram carries no scale set label; it is copied from the listener's
-// gha_max_runners on the same scrape target.
+// histogram carries no scale set label; it is copied from listenerTargets.
 func (q Queries) StartupP95(window time.Duration) string {
-	l := q.Schema.ScaleSetLabel
-	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %[1]s) (rate(gha_job_startup_duration_seconds_bucket[%[2]s]) * on (instance) group_left (%[1]s) group by (instance, %[1]s) (gha_max_runners{%[3]s})))`,
-		l, promDuration(window), q.listener(""))
+	w := promDuration(window)
+	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %[1]s) (rate(gha_job_startup_duration_seconds_bucket[%[2]s]) * on (instance, pod) group_left (%[1]s) %[3]s))`,
+		q.Schema.ScaleSetLabel, w, q.listenerTargets("", w))
 }
 
 // Queue is jobs assigned to a set but not yet running, per set.
