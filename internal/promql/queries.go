@@ -98,11 +98,29 @@ func (q Queries) Requested(resource, set string) string {
 		q.Schema.NamespaceMatcher(), resource), set))
 }
 
+// listenerTargets maps each listener scrape target seen over window to its set.
+// ARC labels job counters and histograms with the job, not the scale set, so
+// they are matched to a set through this gauge from the same target; pod
+// keeps a reused pod IP apart.
+func (q Queries) listenerTargets(set, window string) string {
+	return fmt.Sprintf(`group by (instance, pod, %s) (last_over_time(gha_max_runners{%s}[%s]))`, q.Schema.ScaleSetLabel, q.listener(set), window)
+}
+
+// jobsOf restricts a per-series expression over the listener's job counters or
+// histograms to one set; the fleet scope takes them all.
+func (q Queries) jobsOf(expr, set, window string) string {
+	if set == "" {
+		return expr
+	}
+	return fmt.Sprintf(`%s * on (instance, pod) group_left () %s`, expr, q.listenerTargets(set, window))
+}
+
 // perStep is a counter's increase per step. increase over [step] is empty when
 // the step is shorter than two scrapes, so the rate is taken over rateWindow
 // and scaled back to the step.
-func perStep(selector string, step time.Duration) string {
-	return fmt.Sprintf(`sum(rate(%s[%s])) * %s`, selector, rateWindow(step), strconv.FormatInt(int64(step.Seconds()), 10))
+func (q Queries) perStep(selector, set string, step time.Duration) string {
+	w := rateWindow(step)
+	return fmt.Sprintf(`sum(%s) * %s`, q.jobsOf(fmt.Sprintf(`rate(%s[%s])`, selector, w), set, w), strconv.FormatInt(int64(step.Seconds()), 10))
 }
 
 // Completed counts jobs finished per step; ok selects job_result="succeeded"
@@ -112,24 +130,24 @@ func (q Queries) Completed(set string, ok bool, step time.Duration) string {
 	if ok {
 		op = "="
 	}
-	return perStep(fmt.Sprintf(`gha_completed_jobs_total{%s,job_result%s"succeeded"}`, q.listener(set), op), step)
+	return q.perStep(fmt.Sprintf(`gha_completed_jobs_total{job_result%s"succeeded"}`, op), set, step)
 }
 
 func (q Queries) Started(set string, step time.Duration) string {
-	return perStep(fmt.Sprintf(`gha_started_jobs_total{%s}`, q.listener(set)), step)
+	return q.perStep(`gha_started_jobs_total`, set, step)
 }
 
 func (q Queries) AllCompleted(set string, step time.Duration) string {
-	return perStep(fmt.Sprintf(`gha_completed_jobs_total{%s}`, q.listener(set)), step)
+	return q.perStep(`gha_completed_jobs_total`, set, step)
 }
 
 // RepoSeconds and RepoJobs rank repositories by runner time over a window.
 func (q Queries) RepoSeconds(window time.Duration) string {
-	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_sum{%s}[%s]))`, q.listener(""), promDuration(window))
+	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_sum[%s]))`, promDuration(window))
 }
 
 func (q Queries) RepoJobs(window time.Duration) string {
-	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_count{%s}[%s]))`, q.listener(""), promDuration(window))
+	return fmt.Sprintf(`sum by (organization, repository) (increase(gha_job_execution_duration_seconds_count[%s]))`, promDuration(window))
 }
 
 // PodCPU and PodMem are the live per-pod usage for the runner tables.
@@ -163,10 +181,12 @@ func (q Queries) FailedRunnersIncrease(window time.Duration) string {
 	return fmt.Sprintf(`sum by (name) (delta(gha_controller_failed_ephemeral_runners[%s]))`, promDuration(window))
 }
 
-// StartupP95 is each set's 95th percentile job startup latency in seconds.
+// StartupP95 is each set's 95th percentile job startup latency in seconds. The
+// histogram carries no scale set label; it is copied from listenerTargets.
 func (q Queries) StartupP95(window time.Duration) string {
-	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %s) (rate(gha_job_startup_duration_seconds_bucket{%s}[%s])))`,
-		q.Schema.ScaleSetLabel, q.listener(""), promDuration(window))
+	w := promDuration(window)
+	return fmt.Sprintf(`histogram_quantile(0.95, sum by (le, %[1]s) (rate(gha_job_startup_duration_seconds_bucket[%[2]s]) * on (instance, pod) group_left (%[1]s) %[3]s))`,
+		q.Schema.ScaleSetLabel, w, q.listenerTargets("", w))
 }
 
 // Queue is jobs assigned to a set but not yet running, per set.

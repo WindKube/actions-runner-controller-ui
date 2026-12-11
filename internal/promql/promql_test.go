@@ -101,13 +101,31 @@ func TestSetScopeJoinsKubeStateMetricsAndFleetScopeDoesNot(t *testing.T) {
 	assert.Contains(t, testQueries.Completed("", true, time.Minute), `job_result="succeeded"`)
 	assert.Contains(t, testQueries.Completed("", false, time.Minute), `job_result!="succeeded"`)
 	assert.Equal(t, `sum by (name) (delta(gha_controller_failed_ephemeral_runners[900s]))`, testQueries.FailedRunnersIncrease(15*time.Minute))
-	assert.Equal(t, `histogram_quantile(0.95, sum by (le, name) (rate(gha_job_startup_duration_seconds_bucket{name!=""}[1800s])))`, testQueries.StartupP95(30*time.Minute))
+	assert.Equal(t, `histogram_quantile(0.95, sum by (le, name) (rate(gha_job_startup_duration_seconds_bucket[1800s]) * on (instance, pod) group_left (name) group by (instance, pod, name) (last_over_time(gha_max_runners{name!=""}[1800s]))))`, testQueries.StartupP95(30*time.Minute))
+}
+
+// ARC labels gha_*_jobs_total and gha_job_*_duration_seconds with the job, not
+// the scale set: filtering them on the set label matches nothing.
+func TestJobSeriesAreScopedThroughTheListenerTarget(t *testing.T) {
+	t.Parallel()
+
+	for _, q := range []string{
+		testQueries.Started("linux-x64", time.Minute),
+		testQueries.AllCompleted("linux-x64", time.Minute),
+		testQueries.Completed("linux-x64", true, time.Minute),
+	} {
+		assert.Contains(t, q, `on (instance, pod) group_left () group by (instance, pod, name) (last_over_time(gha_max_runners{name="linux-x64"}[120s]))`)
+		assert.NotContains(t, q, `_jobs_total{name`)
+	}
+	assert.Equal(t, `sum(rate(gha_started_jobs_total[120s])) * 60`, testQueries.Started("", time.Minute))
+	assert.NotContains(t, testQueries.RepoSeconds(time.Hour), "name")
+	assert.NotContains(t, testQueries.RepoJobs(time.Hour), "name")
 }
 
 func TestJobCountersSpanTwoScrapesAtEveryRange(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
-	window := regexp.MustCompile(`\[(\d+)s\]\)\) \* (\d+)$`)
+	window := regexp.MustCompile(`\[(\d+)s\]\).*\) \* (\d+)$`)
 	for _, tr := range web.AllRanges() {
 		r := rangeOf(web.Window{From: now.Add(-tr.Duration()), To: now, Points: tr.Points()})
 		for _, q := range []string{
